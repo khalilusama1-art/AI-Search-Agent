@@ -1,105 +1,77 @@
 
-"""
-AI Research Assistant
-Single-agent research system using CrewAI, Gemini and DuckDuckGo.
-"""
-
-import os
-
 import streamlit as st
 from crewai import Agent, Crew, LLM, Process, Task
 from crewai.tools import tool
 from ddgs import DDGS
 
 
-# --------------------------------------------------
-# 1. READ STREAMLIT SECRETS
-# --------------------------------------------------
+# ----------------------------------
+# Get Gemini API Key
+# ----------------------------------
 
-def get_secret(name, default=""):
-    try:
-        value = st.secrets.get(name, default)
-        if value:
-            return str(value)
-    except Exception:
-        pass
-
-    return os.getenv(name, default)
+def get_secret(key):
+    return st.secrets.get(key, "")
 
 
-# --------------------------------------------------
-# 2. DUCKDUCKGO SEARCH TOOL
-# --------------------------------------------------
+# ----------------------------------
+# DuckDuckGo Search Tool
+# ----------------------------------
 
 @tool("DuckDuckGo Web Search")
 def duckduckgo_search(query: str) -> str:
-    """
-    Search the internet using DuckDuckGo.
-
-    Returns relevant website titles, URLs and descriptions.
-    """
+    """Search the web and return a maximum of three relevant results."""
 
     try:
-        results = DDGS().text(
-            query,
-            max_results=6
-        )
-
-        if not results:
-            return "No search results found. Try another query."
-
-        search_results = []
-
-        for index, result in enumerate(results, start=1):
-
-            title = result.get("title", "Untitled")
-            url = result.get("href") or result.get("url", "")
-            description = result.get("body", "")
-
-            search_results.append(
-                f"""
-                Source {index}
-                Title: {title}
-                URL: {url}
-                Description: {description}
-                """
+        with DDGS(timeout=8) as search:
+            results = search.text(
+                query,
+                max_results=3
             )
 
-        return "\n".join(search_results)
+        if not results:
+            return "No search results found."
+
+        output = []
+
+        for item in results:
+            output.append(
+                f"Title: {item.get('title', '')}\n"
+                f"URL: {item.get('href', '')}\n"
+                f"Description: {item.get('body', '')}"
+            )
+
+        return "\n\n".join(output)
 
     except Exception as e:
-        return f"Search error: {str(e)}"
+        return f"Web search failed: {str(e)}"
 
 
-# --------------------------------------------------
-# 3. GEMINI MODEL CONFIGURATION
-# --------------------------------------------------
+# ----------------------------------
+# Gemini Model Configuration
+# ----------------------------------
 
 def get_gemini_models():
 
-    models = get_secret("GEMINI_MODELS", "")
+    models = get_secret("GEMINI_MODELS")
 
-    if not models:
-        single_model = get_secret("GEMINI_MODEL", "")
-        models = single_model
+    if models:
+        return [
+            model.strip()
+            for model in models.split(",")
+            if model.strip()
+        ]
 
-    model_list = [
-        model.strip()
-        for model in models.split(",")
-        if model.strip()
-    ]
+    single_model = get_secret("GEMINI_MODEL")
 
-    if not model_list:
-        raise ValueError(
-            "No Gemini models configured in Streamlit Secrets."
-        )
+    if single_model:
+        return [single_model.strip()]
 
-    return model_list
+    return ["gemini-helium"]
 
 
-# --------------------------------------------------
-# 4. CREATE SINGLE RESEARCH AGENT
-# --------------------------------------------------
+# ----------------------------------
+# Create Research Agent
+# ----------------------------------
 
 def create_research_agent(model_name, api_key):
 
@@ -109,218 +81,88 @@ def create_research_agent(model_name, api_key):
         temperature=0.2
     )
 
-    researcher = Agent(
-
+    agent = Agent(
         role="Professional AI Research Analyst",
 
         goal=(
-            "Conduct detailed internet research, identify "
-            "reliable information, analyze findings and "
-            "produce a professional research report."
+            "Research the given topic using a small number of "
+            "relevant web searches and prepare an accurate report."
         ),
 
         backstory=(
-            "You are an experienced research analyst "
-            "specializing in technical, academic and "
-            "professional research. You prioritize credible "
-            "sources, verify important claims where possible "
-            "and never fabricate information or references."
+            "You are a professional research analyst. "
+            "You provide clear, factual and well-organised reports."
         ),
 
+        tools=[duckduckgo_search],
         llm=llm,
 
-        tools=[
-            duckduckgo_search
-        ],
-
-        verbose=True,
-
+        verbose=False,
         allow_delegation=False,
-
-        max_iter=8
+        max_iter=2,
+        max_execution_time=60,
+        max_retry_limit=1
     )
 
-    return researcher
+    return agent
 
 
-# --------------------------------------------------
-# 5. CREATE RESEARCH TASK
-# --------------------------------------------------
+# ----------------------------------
+# Create Research Task
+# ----------------------------------
 
-def create_research_task(
-    researcher,
-    topic,
-    depth,
-    source_count
-):
-
-    depth_instructions = {
-
-        "Quick": (
-            "Provide a concise report covering "
-            "the most important findings."
-        ),
-
-        "Standard": (
-            "Provide balanced research with detailed "
-            "explanations and practical insights."
-        ),
-
-        "In-depth": (
-            "Provide comprehensive research, compare "
-            "different perspectives, discuss limitations "
-            "and identify future research opportunities."
-        )
-    }
+def create_research_task(topic, agent):
 
     task = Task(
 
         description=f"""
+Research the following topic:
 
-        RESEARCH TOPIC:
-        {topic}
+{topic}
 
-        RESEARCH DEPTH:
-        {depth}
+Instructions:
 
-        TARGET SOURCES:
-        Approximately {source_count} distinct sources.
+1. Perform no more than two web searches.
+2. Use the DuckDuckGo search tool when necessary.
+3. Avoid unnecessary repeated searches.
+4. Use reliable and relevant information.
+5. Explain the topic in simple, professional language.
+6. Do not invent facts or references.
 
-        RESEARCH INSTRUCTIONS:
+Prepare a concise research report containing:
 
-        1. Understand the research topic.
+- Introduction
+- Key concepts
+- Applications or examples
+- Benefits and limitations
+- Conclusion
 
-        2. Break the topic into relevant research questions.
-
-        3. Use DuckDuckGo to search the internet
-           with multiple focused queries.
-
-        4. Prefer credible sources, including:
-           - Government websites
-           - Universities
-           - Research institutions
-           - Scientific publications
-           - Professional organizations
-
-        5. Analyze the information collected.
-
-        6. Cross-check important findings where possible.
-
-        7. Do not invent statistics, facts, authors,
-           publication dates or website URLs.
-
-        8. Clearly identify limitations and conflicting
-           information.
-
-        9. Distinguish factual findings from analysis.
-
-        REPORT REQUIREMENTS:
-
-        {depth_instructions.get(depth, depth_instructions["Standard"])}
-
-        Prepare a professional research report using
-        the following structure:
-
-        # Research Report
-
-        ## 1. Executive Summary
-
-        ## 2. Introduction
-
-        ## 3. Research Objectives and Scope
-
-        ## 4. Key Findings
-
-        ## 5. Detailed Analysis
-
-        ## 6. Challenges and Limitations
-
-        ## 7. Future Opportunities
-
-        ## 8. Conclusion
-
-        ## 9. References
-
-        Include source titles and exact URLs obtained
-        through the search tool.
-
-        Do not claim that a source was independently
-        verified if only its search-result snippet
-        was available.
-
-        """,
+Keep the report approximately 500-800 words.
+""",
 
         expected_output=(
-            "A comprehensive, professional research report "
-            "with structured sections, evidence-based "
-            "findings, analysis, conclusions and references."
+            "A concise, structured research report with clear headings, "
+            "relevant examples and a conclusion."
         ),
 
-        agent=researcher
+        agent=agent
     )
 
     return task
 
 
-# --------------------------------------------------
-# 6. BUILD CREW
-# --------------------------------------------------
+# ----------------------------------
+# Run Research with Model Fallback
+# ----------------------------------
 
-def build_research_crew(
-    topic,
-    depth="Standard",
-    source_count=8,
-    model_name=None
-):
+def run_research(topic):
 
-    api_key = (
-        get_secret("GEMINI_API_KEY")
-        or get_secret("GOOGLE_API_KEY")
-    )
+    api_key = get_secret("GEMINI_API_KEY")
 
     if not api_key:
         raise ValueError(
             "GEMINI_API_KEY is missing from Streamlit Secrets."
         )
-
-    if not model_name:
-        model_name = get_gemini_models()[0]
-
-    researcher = create_research_agent(
-        model_name,
-        api_key
-    )
-
-    research_task = create_research_task(
-        researcher,
-        topic,
-        depth,
-        source_count
-    )
-
-    crew = Crew(
-
-        agents=[researcher],
-
-        tasks=[research_task],
-
-        process=Process.sequential,
-
-        verbose=True
-    )
-
-    return crew
-
-
-# --------------------------------------------------
-# 7. RUN RESEARCH WITH MODEL FALLBACK
-# --------------------------------------------------
-
-def run_research(
-    topic,
-    depth="Standard",
-    source_count=8
-):
 
     models = get_gemini_models()
 
@@ -330,15 +172,21 @@ def run_research(
 
         try:
 
-            st.info(
-                f"Research agent is using Gemini: {model_name}"
+            agent = create_research_agent(
+                model_name,
+                api_key
             )
 
-            crew = build_research_crew(
-                topic=topic,
-                depth=depth,
-                source_count=source_count,
-                model_name=model_name
+            task = create_research_task(
+                topic,
+                agent
+            )
+
+            crew = Crew(
+                agents=[agent],
+                tasks=[task],
+                process=Process.sequential,
+                verbose=False
             )
 
             result = crew.kickoff()
@@ -347,19 +195,15 @@ def run_research(
 
         except Exception as e:
 
-            error_message = str(e)
-
             errors.append(
-                f"{model_name}: {error_message}"
+                f"{model_name}: {str(e)}"
             )
 
             st.warning(
                 f"{model_name} failed. Trying the next configured model..."
             )
 
-            continue
-
     raise RuntimeError(
         "All configured Gemini models failed:\n\n"
-        + "\n".join(errors)
+        + "\n\n".join(errors)
     )
